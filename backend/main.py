@@ -360,27 +360,21 @@ async def voice_execute(audio: UploadFile = File(...)):
 
 @app.post("/speak")
 async def speak(request: dict):
-    """
-    Convert text → WAV audio stream.
-    Frontend calls this to play Sakura's response out loud.
-    """
     try:
         text = request.get("text", "").strip()
-
         if not text:
             raise HTTPException(status_code=400, detail="No text provided")
 
-        wav_bytes = tts.synthesize_to_bytes(text)
+        audio_bytes = await tts.synthesize_to_bytes(text)
 
         return Response(
-            content=wav_bytes,
-            media_type="audio/wav",
+            content=audio_bytes,
+            media_type="audio/mpeg",        # ← MP3 instead of WAV
             headers={
-                "Content-Disposition": "inline; filename=sakura_response.wav",
-                "Content-Length": str(len(wav_bytes))
+                "Content-Disposition": "inline; filename=sakura.mp3",
+                "Content-Length": str(len(audio_bytes))
             }
         )
-
     except Exception as e:
         logger.error(f"TTS error: {e}")
         raise HTTPException(status_code=503, detail=str(e))

@@ -33,6 +33,7 @@ export async function sendVoiceCommand(
   return res.json();
 }
 
+// frontend/src/api/sakura.ts
 export async function fetchSpeechAudio(text: string): Promise<Blob> {
   const res = await fetch(`${BASE}/speak`, {
     method: "POST",
@@ -41,7 +42,10 @@ export async function fetchSpeechAudio(text: string): Promise<Blob> {
   });
 
   if (!res.ok) throw new Error("TTS failed");
-  return res.blob();
+
+  // Get blob with correct MP3 type
+  const blob = await res.blob();
+  return new Blob([blob], { type: "audio/mpeg" });  // ← force MP3 type
 }
 
 export async function checkHealth(): Promise<boolean> {
