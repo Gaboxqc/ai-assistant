@@ -13,6 +13,10 @@ from modules.os_controller.action_parser import parse, ActionType
 from modules.os_controller.executor import execute, ActionResult
 from models.schemas import FullCommandResponse, ExecutionResult
 
+from fastapi.responses import StreamingResponse, Response
+from modules.tts.tts_engine import tts
+import io
+
 logging.basicConfig(level=settings.log_level.upper())
 logger = logging.getLogger("sakura")
 
@@ -25,6 +29,12 @@ async def lifespan(app: FastAPI):
         logger.error("❌ Ollama is not running! Start it with: ollama serve")
     else:
         logger.info(f"✅ Ollama connected — model: {settings.ollama_model}")
+
+    if tts.is_ready:
+        logger.info(f"✅ Piper TTS ready — {tts.model_path.name}")
+    else:
+        logger.error("❌ TTS voice model not found — run the download script")
+        
     yield
     # Shutdown
     await ollama.aclose()
@@ -52,29 +62,42 @@ app.add_middleware(
 
 def _parse_llm_response(raw: str) -> ChatResponse:
     try:
-        # Clean the raw string first
         cleaned = raw.strip()
-
-        # Wrap in braces if model forgot the outer {}
-        if not cleaned.startswith("{"):
-            cleaned = "{" + cleaned
-        if not cleaned.endswith("}"):
-            cleaned = cleaned + "}"
 
         # Remove markdown fences if present
         if "```json" in cleaned:
             cleaned = cleaned.split("```json")[1].split("```")[0].strip()
+        elif "```" in cleaned:
+            cleaned = cleaned.split("```")[1].split("```")[0].strip()
 
-        data = json.loads(cleaned)
+        # Find the JSON object boundaries
+        start = cleaned.find("{")
+        end = cleaned.rfind("}") + 1
+
+        if start == -1 or end == 0:
+            raise ValueError("No JSON found")
+
+        json_str = cleaned[start:end]
+        data = json.loads(json_str)
+
+        speech = data.get("speech", "")
+        action_data = data.get("action", {})
+
+        # Handle case where action is a string instead of dict
+        if isinstance(action_data, str):
+            action_data = {"type": "none", "payload": ""}
+
         return ChatResponse(
-            speech=data.get("speech", raw),
+            speech=speech,
             action=Action(
-                type=data.get("action", {}).get("type", "none"),
-                payload=data.get("action", {}).get("payload", "")
+                type=action_data.get("type", "none"),
+                payload=action_data.get("payload", "") or ""
             ),
             raw=raw
         )
+
     except (ValueError, KeyError, json.JSONDecodeError):
+        # Fallback: return raw text as speech, no action
         return ChatResponse(
             speech=raw,
             action=Action(type="none"),
@@ -330,4 +353,110 @@ async def voice_execute(audio: UploadFile = File(...)):
 
     except Exception as e:
         logger.error(f"Voice execute error: {e}")
+        raise HTTPException(status_code=503, detail=str(e))
+
+
+# ─── TTS Endpoints ────────────────────────────────────────────────────────────
+
+@app.post("/speak")
+async def speak(request: dict):
+    """
+    Convert text → WAV audio stream.
+    Frontend calls this to play Sakura's response out loud.
+    """
+    try:
+        text = request.get("text", "").strip()
+
+        if not text:
+            raise HTTPException(status_code=400, detail="No text provided")
+
+        wav_bytes = tts.synthesize_to_bytes(text)
+
+        return Response(
+            content=wav_bytes,
+            media_type="audio/wav",
+            headers={
+                "Content-Disposition": "inline; filename=sakura_response.wav",
+                "Content-Length": str(len(wav_bytes))
+            }
+        )
+
+    except Exception as e:
+        logger.error(f"TTS error: {e}")
+        raise HTTPException(status_code=503, detail=str(e))
+
+
+@app.get("/tts/status")
+async def tts_status():
+    """Check if TTS engine is loaded and ready."""
+    return {
+        "ready": tts.is_ready,
+        "model": tts.model_path.name if tts.model_path else None
+    }
+
+
+@app.post("/voice-full", response_model=FullCommandResponse)
+async def voice_full(audio: UploadFile = File(...)):
+    """
+    THE COMPLETE PIPELINE — everything in one endpoint:
+    🎤 Audio → 👂 STT → 🧠 LLM → 🛡️ Sandbox → ⚡ Execute → 🔊 TTS
+
+    Returns JSON with execution result.
+    Frontend plays the speech audio via /speak separately.
+    """
+    try:
+        # Step 1: Transcribe audio
+        audio_bytes = await audio.read()
+        transcription = whisper.transcribe_bytes(audio_bytes)
+
+        if not transcription:
+            fallback_speech = "No escuché nada~nya. ¿Puedes repetir? 🌸"
+            return FullCommandResponse(
+                transcription="",
+                speech=fallback_speech,
+                action=Action(type="none"),
+                execution=ExecutionResult(
+                    success=False,
+                    message="Empty transcription"
+                ),
+                raw=""
+            )
+
+        logger.info(f"🎤 Heard: '{transcription}'")
+
+        # Step 2: LLM
+        llm_response = await ollama.chat(
+            messages=[{"role": "user", "content": transcription}],
+            stream=False
+        )
+        raw_content = llm_response["message"]["content"]
+        parsed = _parse_llm_response(raw_content)
+
+        # Step 3: Parse + sanitize action
+        parsed_action = parse({
+            "type": parsed.action.type,
+            "payload": parsed.action.payload
+        })
+
+        # Step 4: Execute OS action
+        result = execute(parsed_action)
+
+        # Step 5: Synthesize speech in background
+        # (frontend will call /speak with the speech text)
+        logger.info(f"🔊 Speech ready: '{parsed.speech[:60]}...'")
+
+        return FullCommandResponse(
+            transcription=transcription,
+            speech=parsed.speech,
+            action=parsed.action,
+            execution=ExecutionResult(
+                success=result.success,
+                message=result.message,
+                data=result.data
+            ),
+            raw=raw_content
+        )
+
+    except Exception as e:
+        logger.error(f"Voice full pipeline error: {e}")
         raise HTTPException(status_code=503, detail=str(e))
