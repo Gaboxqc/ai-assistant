@@ -1,12 +1,12 @@
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 import json
 import logging
-
+from modules.stt.whisper_engine import whisper
 from config import settings
-from models.schemas import ChatRequest, ChatResponse, Action
+from models.schemas import ChatRequest, ChatResponse, Action, TranscribeResponse, VoiceCommandResponse
 from modules.llm.ollama_client import ollama
 
 logging.basicConfig(level=settings.log_level.upper())
@@ -160,3 +160,73 @@ async def chat_stream(request: ChatRequest):
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
     )
+
+@app.post("/transcribe", response_model=TranscribeResponse)
+async def transcribe(audio: UploadFile = File(...)):
+    """
+    Accepts a .wav or .webm audio file, returns transcribed text.
+    Frontend will send mic recording blobs here.
+    """
+    try:
+        audio_bytes = await audio.read()
+
+        if not audio_bytes:
+            raise HTTPException(status_code=400, detail="Empty audio file")
+
+        logger.info(f"🎤 Received audio: {audio.filename}, {len(audio_bytes)} bytes")
+
+        text = whisper.transcribe_bytes(audio_bytes)
+
+        if not text:
+            return TranscribeResponse(text="", language="es")
+
+        return TranscribeResponse(text=text, language="es")
+
+    except Exception as e:
+        logger.error(f"STT error: {e}")
+        raise HTTPException(status_code=503, detail=str(e))
+
+
+@app.post("/voice-command", response_model=VoiceCommandResponse)
+async def voice_command(audio: UploadFile = File(...)):
+    """
+    Full pipeline in one endpoint:
+    Audio → Whisper (STT) → Ollama (LLM) → Structured Response
+    This is the main endpoint the frontend will use.
+    """
+    try:
+        # Step 1: Transcribe audio to text
+        audio_bytes = await audio.read()
+        transcription = whisper.transcribe_bytes(audio_bytes)
+
+        if not transcription:
+            return VoiceCommandResponse(
+                transcription="",
+                speech="No escuché nada~nya. ¿Puedes repetir?",
+                action=Action(type="none"),
+                raw=""
+            )
+
+        logger.info(f"🎤 Voice input: '{transcription}'")
+
+        # Step 2: Send to LLM
+        response = await ollama.chat(
+            messages=[{"role": "user", "content": transcription}],
+            stream=False
+        )
+
+        raw_content = response["message"]["content"]
+
+        # Step 3: Parse and return
+        parsed = _parse_llm_response(raw_content)
+
+        return VoiceCommandResponse(
+            transcription=transcription,
+            speech=parsed.speech,
+            action=parsed.action,
+            raw=parsed.raw
+        )
+
+    except Exception as e:
+        logger.error(f"Voice command error: {e}")
+        raise HTTPException(status_code=503, detail=str(e))

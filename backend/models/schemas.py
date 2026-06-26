@@ -24,3 +24,14 @@ class ChatResponse(BaseModel):
     speech: str
     action: Action
     raw: str  # Full LLM output for debugging
+
+class TranscribeResponse(BaseModel):
+    text: str
+    language: str = "es"
+
+class VoiceCommandResponse(BaseModel):
+    """Full pipeline: audio → text → LLM → response"""
+    transcription: str
+    speech: str
+    action: Action
+    raw: str
