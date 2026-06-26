@@ -9,6 +9,10 @@ from config import settings
 from models.schemas import ChatRequest, ChatResponse, Action, TranscribeResponse, VoiceCommandResponse
 from modules.llm.ollama_client import ollama
 
+from modules.os_controller.action_parser import parse, ActionType
+from modules.os_controller.executor import execute, ActionResult
+from models.schemas import FullCommandResponse, ExecutionResult
+
 logging.basicConfig(level=settings.log_level.upper())
 logger = logging.getLogger("sakura")
 
@@ -229,4 +233,101 @@ async def voice_command(audio: UploadFile = File(...)):
 
     except Exception as e:
         logger.error(f"Voice command error: {e}")
+        raise HTTPException(status_code=503, detail=str(e))
+
+@app.post("/execute", response_model=FullCommandResponse)
+async def execute_command(request: ChatRequest):
+    """
+    Full pipeline: Text → LLM → Parse → Sanitize → Execute → Response
+    This is the production endpoint that actually controls the OS.
+    """
+    try:
+        # Step 1: Get LLM response
+        response = await ollama.chat(
+            messages=[m.model_dump() for m in request.messages],
+            stream=False
+        )
+        raw_content = response["message"]["content"]
+        parsed_response = _parse_llm_response(raw_content)
+
+        # Step 2: Parse and sanitize the action
+        parsed_action = parse({
+            "type": parsed_response.action.type,
+            "payload": parsed_response.action.payload
+        })
+
+        # Step 3: Execute (sandboxed)
+        result = execute(parsed_action)
+
+        logger.info(f"🎯 Action result: {result.message}")
+
+        return FullCommandResponse(
+            speech=parsed_response.speech,
+            action=parsed_response.action,
+            execution=ExecutionResult(
+                success=result.success,
+                message=result.message,
+                data=result.data
+            ),
+            raw=raw_content
+        )
+
+    except Exception as e:
+        logger.error(f"Execute error: {e}")
+        raise HTTPException(status_code=503, detail=str(e))
+
+
+@app.post("/voice-execute", response_model=FullCommandResponse)
+async def voice_execute(audio: UploadFile = File(...)):
+    """
+    The MASTER endpoint — complete pipeline:
+    Audio → Whisper → Ollama → Parser → Sandbox → Execute
+    """
+    try:
+        # Step 1: Transcribe
+        audio_bytes = await audio.read()
+        transcription = whisper.transcribe_bytes(audio_bytes)
+
+        if not transcription:
+            return FullCommandResponse(
+                transcription="",
+                speech="No escuché nada~nya. ¿Puedes repetir? 🌸",
+                action=Action(type="none"),
+                execution=ExecutionResult(success=False, message="Empty transcription"),
+                raw=""
+            )
+
+        logger.info(f"🎤 Voice: '{transcription}'")
+
+        # Step 2: LLM
+        response = await ollama.chat(
+            messages=[{"role": "user", "content": transcription}],
+            stream=False
+        )
+        raw_content = response["message"]["content"]
+        parsed_response = _parse_llm_response(raw_content)
+
+        # Step 3: Parse + sanitize
+        parsed_action = parse({
+            "type": parsed_response.action.type,
+            "payload": parsed_response.action.payload
+        })
+
+        # Step 4: Execute
+        result = execute(parsed_action)
+
+        return FullCommandResponse(
+            transcription=transcription,
+            speech=parsed_response.speech,
+            action=parsed_response.action,
+            execution=ExecutionResult(
+                success=result.success,
+                message=result.message,
+                data=result.data
+            ),
+            raw=raw_content
+        )
+
+    except Exception as e:
+        logger.error(f"Voice execute error: {e}")
         raise HTTPException(status_code=503, detail=str(e))

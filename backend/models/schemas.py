@@ -35,3 +35,16 @@ class VoiceCommandResponse(BaseModel):
     speech: str
     action: Action
     raw: str
+
+class ExecutionResult(BaseModel):
+    success: bool
+    message: str
+    data: dict = {}
+
+class FullCommandResponse(BaseModel):
+    """Complete pipeline response including OS execution result"""
+    transcription: str = ""
+    speech: str
+    action: Action
+    execution: ExecutionResult
+    raw: str
