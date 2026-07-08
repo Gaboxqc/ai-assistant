@@ -9,7 +9,7 @@
     "beforeBuildCommand": "npm run build",
     "frontendDist": "../dist"
   },
-  "app": {
+ "app": {
     "windows": [
       {
         "title": "Sakura-chan",
@@ -17,13 +17,19 @@
         "height": 680,
         "resizable": false,
         "decorations": false,
-        "transparent": true,
-        "center": true
+        "transparent": false,
+        "center": true,
+        "backgroundColor": "#0a0a0f"
       }
     ],
     "security": {
-      "csp": null
+      "dangerousDisableAssetCspModification": true
     }
+  },
+  "plugins": {
+    "permissions": [
+      "microphone"
+    ]
   },
   "bundle": {
     "active": true,

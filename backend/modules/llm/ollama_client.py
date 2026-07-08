@@ -35,17 +35,10 @@ class OllamaClient:
             "options": {"temperature": 0.75}
         }
 
-        print(">>> CALLING OLLAMA <<<", flush=True)
-
         response = await self._client.post("/api/chat", json=payload)
-
-        print(f">>> STATUS: {response.status_code}", flush=True)
-        print(f">>> RAW: {repr(response.text[:300])}", flush=True)
 
         response.raise_for_status()
         data = response.json()
-
-        print(f">>> KEYS: {list(data.keys())}", flush=True)
 
         return data
 

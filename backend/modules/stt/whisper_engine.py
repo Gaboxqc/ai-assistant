@@ -1,9 +1,7 @@
 # backend/modules/stt/whisper_engine.py
 
 import logging
-import wave
 import io
-from pathlib import Path
 from faster_whisper import WhisperModel
 
 logger = logging.getLogger("sakura")

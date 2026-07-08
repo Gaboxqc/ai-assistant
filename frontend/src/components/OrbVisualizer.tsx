@@ -1,29 +1,32 @@
 // frontend/src/components/OrbVisualizer.tsx
 import {motion, AnimatePresence} from "framer-motion";
-import {RecorderState} from "../hooks/useVoicerRecorder";
+import {RecorderState} from "../hooks/useVoiceRecorder.ts";
 
 interface Props {
     state: RecorderState;
 }
 
+
 const STATE_COLORS: Record<RecorderState, string[]> = {
     idle: ["#ff6eb4", "#ff3d9a", "#c026d3"],
     recording: ["#ff4444", "#ff0000", "#cc0000"],
+    listening:  ["#ff4444", "#ff0000", "#cc0000"],
     processing: ["#fbbf24", "#f59e0b", "#d97706"],
     speaking: ["#34d399", "#10b981", "#059669"],
     error: ["#f87171", "#ef4444", "#dc2626"],
 };
 
-const STATE_LABELS: Record<RecorderState, string> = {
+const STATE_LABELS: Record<string, string> = {
     idle: "Presiona para hablar",
     recording: "Escuchando~nya...",
+    listening: "Escuchando~nya...",
     processing: "Pensando~desu...",
     speaking: "Hablando...",
     error: "Error~",
 };
 
 export function OrbVisualizer({state}: Props) {
-    const colors = STATE_COLORS[state];
+    const colors = STATE_COLORS[state] ?? STATE_COLORS["idle"];
 
     return (
         <div className="flex flex-col items-center gap-8">

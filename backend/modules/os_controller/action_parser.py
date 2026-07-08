@@ -74,9 +74,12 @@ def sanitize_payload(action_type: ActionType, payload: str) -> str | None:
             return payload
 
         case ActionType.OPEN_APP:
-            # Only simple alphanumeric app names — no paths, no flags
-            if re.fullmatch(r"[a-zA-Z0-9_\-\s]{1,64}", payload.strip()):
-                return payload.strip().lower()
+            # Strip .exe extension if present
+            payload = payload.strip().lower()
+            payload = re.sub(r"\.exe$", "", payload)  # ← add this
+
+            if re.fullmatch(r"[a-zA-Z0-9_\-\s]{1,64}", payload):
+                return payload
             logger.warning(f"🚫 Blocked unsafe app name: {payload}")
             return None
 

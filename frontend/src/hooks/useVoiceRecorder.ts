@@ -4,6 +4,7 @@ import { useState, useRef, useCallback } from "react";
 export type RecorderState =
   | "idle"
   | "recording"
+  |  "listening"
   | "processing"
   | "speaking"
   | "error";

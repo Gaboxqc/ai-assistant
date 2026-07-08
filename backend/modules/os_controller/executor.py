@@ -23,15 +23,22 @@ OS = platform.system()       # "Windows", "Linux", "Darwin"
 # ─── App Allowlist ────────────────────────────────────────────────────────────
 # Only these apps can be launched. Add more as needed.
 ALLOWED_APPS: dict[str, dict[str, str]] = {
-    "firefox":     {"Windows": "firefox",           "Linux": "firefox",        "Darwin": "open -a Firefox"},
-    "chrome":      {"Windows": "chrome",            "Linux": "google-chrome",  "Darwin": "open -a 'Google Chrome'"},
-    "notepad":     {"Windows": "notepad",           "Linux": "gedit",          "Darwin": "open -a TextEdit"},
-    "calculator":  {"Windows": "calc",              "Linux": "gnome-calculator","Darwin": "open -a Calculator"},
-    "explorer":    {"Windows": "explorer",          "Linux": "nautilus",       "Darwin": "open ~"},
-    "terminal":    {"Windows": "wt",                "Linux": "gnome-terminal", "Darwin": "open -a Terminal"},
-    "spotify":     {"Windows": "spotify",           "Linux": "spotify",        "Darwin": "open -a Spotify"},
-    "vscode":      {"Windows": "code",              "Linux": "code",           "Darwin": "open -a 'Visual Studio Code'"},
-    "discord":     {"Windows": "discord",           "Linux": "discord",        "Darwin": "open -a Discord"},
+    "firefox":     {"Windows": "firefox",        "Linux": "firefox",         "Darwin": "open -a Firefox"},
+    "chrome":      {"Windows": "chrome",         "Linux": "google-chrome",   "Darwin": "open -a 'Google Chrome'"},
+    "notepad":     {"Windows": "notepad",        "Linux": "gedit",           "Darwin": "open -a TextEdit"},
+    "calculator":  {"Windows": "calc",           "Linux": "gnome-calculator","Darwin": "open -a Calculator"},
+    "calc":        {"Windows": "calc",           "Linux": "gnome-calculator","Darwin": "open -a Calculator"},
+    "explorer":    {"Windows": "explorer",       "Linux": "nautilus",        "Darwin": "open ~"},
+    "terminal":    {"Windows": "wt",             "Linux": "gnome-terminal",  "Darwin": "open -a Terminal"},
+    "spotify":     {"Windows": "spotify",        "Linux": "spotify",         "Darwin": "open -a Spotify"},
+    "vscode":      {"Windows": "code",           "Linux": "code",            "Darwin": "open -a 'Visual Studio Code'"},
+    "code":        {"Windows": "code",           "Linux": "code",            "Darwin": "open -a 'Visual Studio Code'"},
+    "discord":     {"Windows": "discord",        "Linux": "discord",         "Darwin": "open -a Discord"},
+    "paint":       {"Windows": "mspaint",        "Linux": "gimp",            "Darwin": "open -a Preview"},
+    "word":        {"Windows": "winword",        "Linux": "libreoffice",     "Darwin": "open -a 'Microsoft Word'"},
+    "excel":       {"Windows": "excel",          "Linux": "libreoffice",     "Darwin": "open -a 'Microsoft Excel'"},
+    "powershell":  {"Windows": "powershell",     "Linux": "bash",            "Darwin": "open -a Terminal"},
+    "taskmgr":     {"Windows": "taskmgr",        "Linux": "gnome-system-monitor", "Darwin": "open -a 'Activity Monitor'"},
 }
 
 
