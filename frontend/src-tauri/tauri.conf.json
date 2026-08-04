@@ -19,9 +19,14 @@
         "decorations": false,
         "transparent": false,
         "center": true,
-        "backgroundColor": "#0a0a0f"
+        "backgroundColor": "#0a0a0f",
+        "visible": true
       }
     ],
+    "trayIcon": {
+      "iconPath": "icons/icon.png",
+      "iconAsTemplate": false
+    },
     "security": {
       "dangerousDisableAssetCspModification": true
     }

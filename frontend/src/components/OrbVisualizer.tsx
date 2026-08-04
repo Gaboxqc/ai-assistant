@@ -10,7 +10,7 @@ interface Props {
 const STATE_COLORS: Record<RecorderState, string[]> = {
     idle: ["#ff6eb4", "#ff3d9a", "#c026d3"],
     recording: ["#ff4444", "#ff0000", "#cc0000"],
-    listening:  ["#ff4444", "#ff0000", "#cc0000"],
+    listening: ["#ff4444", "#ff0000", "#cc0000"],
     processing: ["#fbbf24", "#f59e0b", "#d97706"],
     speaking: ["#34d399", "#10b981", "#059669"],
     error: ["#f87171", "#ef4444", "#dc2626"],
@@ -114,13 +114,12 @@ export function OrbVisualizer({state}: Props) {
                     <AnimatePresence>
                         {state === "processing" && (
                             <motion.div
-                                className="absolute inset-0 rounded-full border-2 border-transparent"
-                                style={{borderTopColor: "rgba(255,255,255,0.8)"}}
-                                initial={{opacity: 0}}
-                                animate={{opacity: 1, rotate: 360}}
-                                exit={{opacity: 0}}
-                                transition={{rotate: {duration: 1, repeat: Infinity, ease: "linear"}}}
-                            />
+                                style={{position: "absolute", bottom: -28, fontSize: "1.2rem", color: "#fbbf24"}}
+                                animate={{opacity: [0.3, 1, 0.3]}}
+                                transition={{duration: 1.2, repeat: Infinity}}
+                            >
+                                · · ·
+                            </motion.div>
                         )}
                     </AnimatePresence>
                 </motion.div>

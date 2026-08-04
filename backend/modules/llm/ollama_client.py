@@ -5,6 +5,7 @@ import platform
 from datetime import datetime
 
 from config import settings
+from core.pipeline import manager, SakuraState
 from modules.llm.prompts import SYSTEM_PROMPT
 
 logger = logging.getLogger("sakura")
@@ -47,7 +48,12 @@ class OllamaClient:
             r = await self._client.get("/api/tags")
             return r.status_code == 200
         except httpx.ConnectError:
-            return False
+            await manager.send_error("No puedo conectar con Ollama~nya. ¿Está corriendo?")
+            await manager.send_state(SakuraState.IDLE)
+        except Exception as e:
+            logger.error(f"WS pipeline error: {e}")
+            await manager.send_error("Algo salió mal~ Intenta de nuevo.")
+            await manager.send_state(SakuraState.IDLE)
 
     async def aclose(self):
         await self._client.aclose()

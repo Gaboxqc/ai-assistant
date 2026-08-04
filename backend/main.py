@@ -1,24 +1,25 @@
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, HTTPException, UploadFile, File
-from fastapi.middleware.cors import CORSMiddleware
-
+import base64
 import json
 import logging
-from modules.stt.whisper_engine import whisper
-from config import settings
-from models.schemas import ChatRequest, ChatResponse, Action, TranscribeResponse, VoiceCommandResponse
-from modules.llm.ollama_client import ollama
 
-from modules.os_controller.action_parser import parse, ActionType
-from modules.os_controller.executor import execute, ActionResult
-from models.schemas import FullCommandResponse, ExecutionResult
-
+import httpx
+from fastapi import FastAPI, HTTPException, UploadFile, File, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse, Response
-from modules.tts.tts_engine import tts
 
-from fastapi import WebSocket, WebSocketDisconnect
+from config import settings
+from models.schemas import (
+    ChatRequest, ChatResponse, Action,
+    TranscribeResponse, VoiceCommandResponse,
+    FullCommandResponse, ExecutionResult
+)
+from modules.llm.ollama_client import ollama
+from modules.stt.whisper_engine import whisper
+from modules.tts.tts_engine import tts
+from modules.os_controller.action_parser import parse
+from modules.os_controller.executor import execute
 from core.pipeline import manager, SakuraState
-import tempfile
 
 logging.basicConfig(level=settings.log_level.upper())
 logger = logging.getLogger("sakura")
@@ -26,20 +27,20 @@ logger = logging.getLogger("sakura")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Startup
     logger.info("🌸 Sakura-chan starting up...")
+
     if not await ollama.health_check():
         logger.error("❌ Ollama is not running! Start it with: ollama serve")
     else:
         logger.info(f"✅ Ollama connected — model: {settings.ollama_model}")
 
     if tts.is_ready:
-        logger.info(f"✅ Piper TTS ready — {tts.model_path.name}")
+        logger.info(f"✅ TTS ready — {tts.model_path.name}")
     else:
-        logger.error("❌ TTS voice model not found — run the download script")
-        
+        logger.error("❌ TTS voice engine not ready")
+
     yield
-    # Shutdown
+
     await ollama.aclose()
     logger.info("🌸 Sakura-chan shutting down~")
 
@@ -55,25 +56,25 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=[
         f"http://localhost:{settings.api_port}",
-        "tauri://localhost",          # Tauri frontend origin
-        "http://localhost:1420",      # Tauri dev server default
+        "tauri://localhost",
+        "http://localhost:1420",
     ],
     allow_methods=["GET", "POST"],
     allow_headers=["Content-Type"],
 )
 
 
+# ─── Shared helpers ─────────────────────────────────────────────────────────
+
 def _parse_llm_response(raw: str) -> ChatResponse:
     try:
         cleaned = raw.strip()
 
-        # Remove markdown fences if present
         if "```json" in cleaned:
             cleaned = cleaned.split("```json")[1].split("```")[0].strip()
         elif "```" in cleaned:
             cleaned = cleaned.split("```")[1].split("```")[0].strip()
 
-        # Find the JSON object boundaries
         start = cleaned.find("{")
         end = cleaned.rfind("}") + 1
 
@@ -86,7 +87,6 @@ def _parse_llm_response(raw: str) -> ChatResponse:
         speech = data.get("speech", "")
         action_data = data.get("action", {})
 
-        # Handle case where action is a string instead of dict
         if isinstance(action_data, str):
             action_data = {"type": "none", "payload": ""}
 
@@ -100,7 +100,6 @@ def _parse_llm_response(raw: str) -> ChatResponse:
         )
 
     except (ValueError, KeyError, json.JSONDecodeError):
-        # Fallback: return raw text as speech, no action
         return ChatResponse(
             speech=raw,
             action=Action(type="none"),
@@ -108,35 +107,59 @@ def _parse_llm_response(raw: str) -> ChatResponse:
         )
 
 
+async def _synthesize_and_send(ws: WebSocket, text: str):
+    """Synthesize speech and push it to the client over the WS."""
+    tts_bytes = await tts.synthesize_to_bytes(text)
+
+    if len(tts_bytes) < 100:
+        logger.warning(f"⚠️ TTS produced too few bytes: {len(tts_bytes)}, skipping")
+        await manager.send_state(SakuraState.IDLE)
+        return
+
+    audio_b64 = base64.b64encode(tts_bytes).decode()
+    await ws.send_text(json.dumps({
+        "type": "audio",
+        "data": audio_b64,
+        "mime": "audio/mpeg"
+    }))
+
+
+# ─── Health / status ──────────────────────────────────────────────────────────
+
 @app.get("/health")
 async def health():
     ollama_ok = await ollama.health_check()
     return {
-        "status": "ok" if ollama_ok else "degraded",
+        "status": "ok" if ollama_ok and tts.is_ready else "degraded",
         "ollama": ollama_ok,
-        "model": settings.ollama_model
+        "model": settings.ollama_model,
+        "tts_ready": tts.is_ready,
+        "whisper_ready": whisper.model is not None,
     }
+
+
+@app.get("/tts/status")
+async def tts_status():
+    return {
+        "ready": tts.is_ready,
+        "model": tts.model_path.name if tts.model_path else None
+    }
+
+
+# ─── Text-only chat (debug / manual testing) ─────────────────────────────────
 
 @app.post("/chat")
 async def chat(request: ChatRequest):
     try:
-        logger.info(f"📨 Received request: {request.messages}")
-
         response = await ollama.chat(
             messages=[m.model_dump() for m in request.messages],
             stream=False
         )
-
-        logger.info(f"🤖 Raw Ollama response: {response}")
-
         raw_content = response["message"]["content"]
-
-        logger.info(f"📝 Raw content: {repr(raw_content)}")
-
         return _parse_llm_response(raw_content)
 
     except Exception as e:
-        logger.error(f"💥 Full error: {type(e).__name__}: {repr(str(e))}")
+        logger.error(f"Chat error: {e}")
         raise HTTPException(status_code=503, detail=str(e))
 
 
@@ -148,7 +171,6 @@ async def chat_stream(request: ChatRequest):
                 messages=[m.model_dump() for m in request.messages],
                 stream=True
             ):
-                # Server-Sent Events format
                 yield f"data: {json.dumps({'chunk': chunk})}\n\n"
             yield "data: [DONE]\n\n"
         except Exception as e:
@@ -160,26 +182,18 @@ async def chat_stream(request: ChatRequest):
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
     )
 
+
+# ─── STT ──────────────────────────────────────────────────────────────────────
+
 @app.post("/transcribe", response_model=TranscribeResponse)
 async def transcribe(audio: UploadFile = File(...)):
-    """
-    Accepts a .wav or .webm audio file, returns transcribed text.
-    Frontend will send mic recording blobs here.
-    """
     try:
         audio_bytes = await audio.read()
-
         if not audio_bytes:
             raise HTTPException(status_code=400, detail="Empty audio file")
 
-        logger.info(f"🎤 Received audio: {audio.filename}, {len(audio_bytes)} bytes")
-
         text = whisper.transcribe_bytes(audio_bytes)
-
-        if not text:
-            return TranscribeResponse(text="", language="es")
-
-        return TranscribeResponse(text=text, language="es")
+        return TranscribeResponse(text=text or "", language="es")
 
     except Exception as e:
         logger.error(f"STT error: {e}")
@@ -188,13 +202,7 @@ async def transcribe(audio: UploadFile = File(...)):
 
 @app.post("/voice-command", response_model=VoiceCommandResponse)
 async def voice_command(audio: UploadFile = File(...)):
-    """
-    Full pipeline in one endpoint:
-    Audio → Whisper (STT) → Ollama (LLM) → Structured Response
-    This is the main endpoint the frontend will use.
-    """
     try:
-        # Step 1: Transcribe audio to text
         audio_bytes = await audio.read()
         transcription = whisper.transcribe_bytes(audio_bytes)
 
@@ -206,17 +214,11 @@ async def voice_command(audio: UploadFile = File(...)):
                 raw=""
             )
 
-        logger.info(f"🎤 Voice input: '{transcription}'")
-
-        # Step 2: Send to LLM
         response = await ollama.chat(
             messages=[{"role": "user", "content": transcription}],
             stream=False
         )
-
         raw_content = response["message"]["content"]
-
-        # Step 3: Parse and return
         parsed = _parse_llm_response(raw_content)
 
         return VoiceCommandResponse(
@@ -230,14 +232,12 @@ async def voice_command(audio: UploadFile = File(...)):
         logger.error(f"Voice command error: {e}")
         raise HTTPException(status_code=503, detail=str(e))
 
+
+# ─── Text/voice → OS execution (non-realtime) ────────────────────────────────
+
 @app.post("/execute", response_model=FullCommandResponse)
 async def execute_command(request: ChatRequest):
-    """
-    Full pipeline: Text → LLM → Parse → Sanitize → Execute → Response
-    This is the production endpoint that actually controls the OS.
-    """
     try:
-        # Step 1: Get LLM response
         response = await ollama.chat(
             messages=[m.model_dump() for m in request.messages],
             stream=False
@@ -245,16 +245,11 @@ async def execute_command(request: ChatRequest):
         raw_content = response["message"]["content"]
         parsed_response = _parse_llm_response(raw_content)
 
-        # Step 2: Parse and sanitize the action
         parsed_action = parse({
             "type": parsed_response.action.type,
             "payload": parsed_response.action.payload
         })
-
-        # Step 3: Execute (sandboxed)
         result = execute(parsed_action)
-
-        logger.info(f"🎯 Action result: {result.message}")
 
         return FullCommandResponse(
             speech=parsed_response.speech,
@@ -274,12 +269,7 @@ async def execute_command(request: ChatRequest):
 
 @app.post("/voice-execute", response_model=FullCommandResponse)
 async def voice_execute(audio: UploadFile = File(...)):
-    """
-    The MASTER endpoint — complete pipeline:
-    Audio → Whisper → Ollama → Parser → Sandbox → Execute
-    """
     try:
-        # Step 1: Transcribe
         audio_bytes = await audio.read()
         transcription = whisper.transcribe_bytes(audio_bytes)
 
@@ -292,9 +282,6 @@ async def voice_execute(audio: UploadFile = File(...)):
                 raw=""
             )
 
-        logger.info(f"🎤 Voice: '{transcription}'")
-
-        # Step 2: LLM
         response = await ollama.chat(
             messages=[{"role": "user", "content": transcription}],
             stream=False
@@ -302,13 +289,10 @@ async def voice_execute(audio: UploadFile = File(...)):
         raw_content = response["message"]["content"]
         parsed_response = _parse_llm_response(raw_content)
 
-        # Step 3: Parse + sanitize
         parsed_action = parse({
             "type": parsed_response.action.type,
             "payload": parsed_response.action.payload
         })
-
-        # Step 4: Execute
         result = execute(parsed_action)
 
         return FullCommandResponse(
@@ -328,69 +312,21 @@ async def voice_execute(audio: UploadFile = File(...)):
         raise HTTPException(status_code=503, detail=str(e))
 
 
-# ─── TTS Endpoints ────────────────────────────────────────────────────────────
-
-@app.post("/speak")
-async def speak(request: dict):
-    try:
-        text = request.get("text", "").strip()
-        if not text:
-            raise HTTPException(status_code=400, detail="No text provided")
-
-        audio_bytes = await tts.synthesize_to_bytes(text)
-
-        return Response(
-            content=audio_bytes,
-            media_type="audio/mpeg",        # ← MP3 instead of WAV
-            headers={
-                "Content-Disposition": "inline; filename=sakura.mp3",
-                "Content-Length": str(len(audio_bytes))
-            }
-        )
-    except Exception as e:
-        logger.error(f"TTS error: {e}")
-        raise HTTPException(status_code=503, detail=str(e))
-
-
-@app.get("/tts/status")
-async def tts_status():
-    """Check if TTS engine is loaded and ready."""
-    return {
-        "ready": tts.is_ready,
-        "model": tts.model_path.name if tts.model_path else None
-    }
-
-
 @app.post("/voice-full", response_model=FullCommandResponse)
 async def voice_full(audio: UploadFile = File(...)):
-    """
-    THE COMPLETE PIPELINE — everything in one endpoint:
-    🎤 Audio → 👂 STT → 🧠 LLM → 🛡️ Sandbox → ⚡ Execute → 🔊 TTS
-
-    Returns JSON with execution result.
-    Frontend plays the speech audio via /speak separately.
-    """
     try:
-        # Step 1: Transcribe audio
         audio_bytes = await audio.read()
         transcription = whisper.transcribe_bytes(audio_bytes)
 
         if not transcription:
-            fallback_speech = "No escuché nada~nya. ¿Puedes repetir? 🌸"
             return FullCommandResponse(
                 transcription="",
-                speech=fallback_speech,
+                speech="No escuché nada~nya. ¿Puedes repetir? 🌸",
                 action=Action(type="none"),
-                execution=ExecutionResult(
-                    success=False,
-                    message="Empty transcription"
-                ),
+                execution=ExecutionResult(success=False, message="Empty transcription"),
                 raw=""
             )
 
-        logger.info(f"🎤 Heard: '{transcription}'")
-
-        # Step 2: LLM
         llm_response = await ollama.chat(
             messages=[{"role": "user", "content": transcription}],
             stream=False
@@ -398,18 +334,11 @@ async def voice_full(audio: UploadFile = File(...)):
         raw_content = llm_response["message"]["content"]
         parsed = _parse_llm_response(raw_content)
 
-        # Step 3: Parse + sanitize action
         parsed_action = parse({
             "type": parsed.action.type,
             "payload": parsed.action.payload
         })
-
-        # Step 4: Execute OS action
         result = execute(parsed_action)
-
-        # Step 5: Synthesize speech in background
-        # (frontend will call /speak with the speech text)
-        logger.info(f"🔊 Speech ready: '{parsed.speech[:60]}...'")
 
         return FullCommandResponse(
             transcription=transcription,
@@ -428,26 +357,54 @@ async def voice_full(audio: UploadFile = File(...)):
         raise HTTPException(status_code=503, detail=str(e))
 
 
+# ─── TTS ──────────────────────────────────────────────────────────────────────
+
+@app.post("/speak")
+async def speak(request: dict):
+    try:
+        text = request.get("text", "").strip()
+        if not text:
+            raise HTTPException(status_code=400, detail="No text provided")
+
+        audio_bytes = await tts.synthesize_to_bytes(text)
+
+        return Response(
+            content=audio_bytes,
+            media_type="audio/mpeg",
+            headers={
+                "Content-Disposition": "inline; filename=sakura.mp3",
+                "Content-Length": str(len(audio_bytes))
+            }
+        )
+    except Exception as e:
+        logger.error(f"TTS error: {e}")
+        raise HTTPException(status_code=503, detail=str(e))
+
+
+# ─── Real-time WebSocket pipeline ─────────────────────────────────────────────
+
 @app.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket):
     """
-    Main real-time WebSocket connection.
-
     Message protocol (client → server):
-    { "type": "audio_chunk", "data": <base64 bytes> }  ← streaming mic data
-    { "type": "audio_end" }                             ← stop recording
-    { "type": "ping" }                                  ← keepalive
+    { "type": "start_recording" }
+    { "type": "audio_chunk", "data": <base64> }
+    { "type": "audio_end" }
+    { "type": "speaking_done" }
+    { "type": "ping" }
 
     Message protocol (server → client):
-    { "type": "state", "state": "listening|processing|speaking|idle" }
+    { "type": "state", "state": "idle|recording|processing|speaking|error" }
     { "type": "transcript", "text": "..." }
     { "type": "response", "speech": "...", "action": {...}, "execution": {...} }
+    { "type": "audio", "data": <base64>, "mime": "audio/mpeg" }
     { "type": "error", "message": "..." }
     """
     origin = ws.headers.get("origin", "")
     if origin and origin not in ("tauri://localhost", "http://localhost:1420"):
         await ws.close(code=1008)
         return
+
     await manager.connect(ws)
     audio_chunks: list[bytes] = []
 
@@ -468,11 +425,13 @@ async def websocket_endpoint(ws: WebSocket):
                 logger.info("🎤 Recording started via WS")
 
             elif msg_type == "audio_chunk":
-                # Receive base64-encoded audio chunk
-                import base64
                 chunk_b64 = msg.get("data", "")
                 if chunk_b64:
                     audio_chunks.append(base64.b64decode(chunk_b64))
+
+            elif msg_type == "speaking_done":
+                # Client finished playback — nothing to do, state already idle
+                pass
 
             elif msg_type == "audio_end":
                 if not audio_chunks:
@@ -482,7 +441,6 @@ async def websocket_endpoint(ws: WebSocket):
                 await manager.send_state(SakuraState.PROCESSING)
 
                 try:
-                    # Combine all chunks
                     audio_bytes = b"".join(audio_chunks)
                     audio_chunks.clear()
 
@@ -490,28 +448,41 @@ async def websocket_endpoint(ws: WebSocket):
                     transcription = whisper.transcribe_bytes(audio_bytes)
                     logger.info(f"🎤 WS transcription: '{transcription}'")
 
+                    # No speech detected — give Sakura a voice instead of going silent
                     if not transcription.strip():
-                        await manager.send_state(SakuraState.IDLE)
+                        await manager.send_transcript("")
+                        no_speech_msg = "No escuché nada~nya. ¿Puedes repetir? 🌸"
+                        await manager.send_response(
+                            speech=no_speech_msg,
+                            action={"type": "none", "payload": ""},
+                            execution={"success": False, "message": ""}
+                        )
+                        await manager.send_state(SakuraState.SPEAKING)
+                        await _synthesize_and_send(ws, no_speech_msg)
                         continue
 
                     await manager.send_transcript(transcription)
 
-                    # Step 2: LLM
+                    # Step 2: LLM — with per-connection conversation history
+                    history = manager.get_history(ws)
                     llm_response = await ollama.chat(
-                        messages=[{"role": "user", "content": transcription}],
+                        messages=[*history, {"role": "user", "content": transcription}],
                         stream=False
                     )
                     raw_content = llm_response["message"]["content"]
                     parsed = _parse_llm_response(raw_content)
 
-                    # Step 3: Execute OS action
+                    # Step 3: Sandbox + execute OS action
                     parsed_action = parse({
                         "type": parsed.action.type,
                         "payload": parsed.action.payload
                     })
                     result = execute(parsed_action)
 
-                    # Step 4: Send response to frontend
+                    # Step 4: Save this turn to conversation history
+                    manager.push_turn(ws, transcription, parsed.speech)
+
+                    # Step 5: Send response to frontend
                     await manager.send_response(
                         speech=parsed.speech,
                         action={
@@ -524,35 +495,29 @@ async def websocket_endpoint(ws: WebSocket):
                         }
                     )
 
-                    # Step 5: TTS — guard against empty speech
+                    # Step 6: TTS
                     await manager.send_state(SakuraState.SPEAKING)
+                    speech_text = parsed.speech.strip() or "Listo~desu!"
+                    await _synthesize_and_send(ws, speech_text)
 
-                    speech_text = parsed.speech.strip()
 
-                    # Fallback if LLM returned empty speech
-                    if not speech_text:
-                        speech_text = "Listo~desu!"
+                except httpx.ConnectError:
 
-                    tts_bytes = await tts.synthesize_to_bytes(speech_text)
+                    logger.error("WS pipeline error: Ollama unreachable")
 
-                    if len(tts_bytes) < 100:
-                        # Audio too small — skip playback, go straight to idle
-                        logger.warning(f"⚠️ TTS produced too few bytes: {len(tts_bytes)}, skipping")
-                        await manager.send_state(SakuraState.IDLE)
-                        continue
+                    await manager.send_error("No puedo conectar con Ollama~nya. ¿Está corriendo?")
 
-                    # Send audio as base64
-                    import base64
-                    audio_b64 = base64.b64encode(tts_bytes).decode()
-                    await ws.send_text(json.dumps({
-                        "type": "audio",
-                        "data": audio_b64,
-                        "mime": "audio/mpeg"
-                    }))
+                    await manager.send_state(SakuraState.IDLE)
+
 
                 except Exception as e:
-                    logger.error(f"WS pipeline error: {e}")
-                    await manager.send_error(str(e))
+
+                    # logger.exception prints the FULL traceback, not just str(e)
+
+                    logger.exception("WS pipeline error — full traceback below:")
+
+                    await manager.send_error(f"Algo salió mal~ ({type(e).__name__})")
+
                     await manager.send_state(SakuraState.IDLE)
 
     except WebSocketDisconnect:
